@@ -11,8 +11,9 @@ export default defineConfig({
       srcDir: 'src',
       filename: 'sw.ts',
       manifest: {
-        name: 'Flight Board',
-        short_name: 'Flighboard',
+        name: "Sriram Flightboard",
+        short_name: "SRI",
+        description: "Track job applications and exams with live countdowns, prep checklists, and reminders.",
         theme_color: '#0f172a',
         background_color: '#f8fafc',
         display: 'standalone',
