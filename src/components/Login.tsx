@@ -1,51 +1,72 @@
-import { useState } from 'react'
-import { Button, inputStyle } from './ui'
+import { useState } from "react";
+import { useAuth } from "../hooks/useAuth";
+import { COLORS, inputStyle, FieldLabel } from "./ui";
 
-interface LoginProps {
-  onSignIn: (email: string, password: string) => Promise<{ error: { message?: string } | null }>
-  onSignUp: (email: string, password: string) => Promise<{ error: { message?: string } | null }>
-  supabaseEnabled: boolean
-}
+export function Login() {
+  const { signIn, signUp } = useAuth();
+  const [mode, setMode] = useState<"signin" | "signup">("signin");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
+  const [busy, setBusy] = useState(false);
 
-export function Login({ onSignIn, onSignUp, supabaseEnabled }: LoginProps) {
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [error, setError] = useState<string | null>(null)
-
-  async function handle(action: 'in' | 'up') {
-    setError(null)
-    const run = action === 'in' ? onSignIn : onSignUp
-    const result = await run(email, password)
-    if (result.error) {
-      setError(result.error.message ?? 'Authentication failed')
+  const submit = async () => {
+    setError("");
+    setInfo("");
+    if (!email || !password) {
+      setError("Enter an email and password.");
+      return;
     }
-  }
+    setBusy(true);
+    try {
+      if (mode === "signin") {
+        const { error } = await signIn(email, password);
+        if (error) throw error;
+      } else {
+        const { error } = await signUp(email, password);
+        if (error) throw error;
+        setInfo("Account created. If email confirmation is on in your Supabase project, check your inbox, then sign in.");
+      }
+    } catch (e: any) {
+      setError(e.message || "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <div className="mx-auto mt-20 w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-      <h1 className="text-2xl font-semibold text-slate-900">Flight Board</h1>
-      <p className="mt-2 text-sm text-slate-600">
-        {supabaseEnabled ? 'Sign in to sync jobs and exams.' : 'Supabase env missing. Local guest mode is active.'}
-      </p>
-      <div className="mt-4 space-y-3">
-        <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" className={inputStyle} />
-        <input
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder="Password"
-          type="password"
-          className={inputStyle}
-        />
-      </div>
-      {error ? <p className="mt-3 text-sm text-rose-600">{error}</p> : null}
-      <div className="mt-4 flex gap-2">
-        <Button className="flex-1" onClick={() => void handle('in')}>
-          Sign in
-        </Button>
-        <Button className="flex-1 bg-slate-700 hover:bg-slate-600" onClick={() => void handle('up')}>
-          Sign up
-        </Button>
+    <div style={{ background: COLORS.bg, minHeight: "100vh", color: COLORS.text, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'Inter', system-ui, sans-serif" }} className="p-5">
+      <div style={{ width: 360, maxWidth: "100%", background: COLORS.panel, border: `1px solid ${COLORS.line}`, borderRadius: 8, padding: 28 }}>
+        <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: COLORS.sub, letterSpacing: 1.5 }}>FLIGHT BOARD</div>
+        <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 18 }}>{mode === "signin" ? "Sign in" : "Create account"}</div>
+
+        <div className="flex flex-col gap-3">
+          <div>
+            <FieldLabel>Email</FieldLabel>
+            <input style={inputStyle} type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+          </div>
+          <div>
+            <FieldLabel>Password</FieldLabel>
+            <input style={inputStyle} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" onKeyDown={(e) => e.key === "Enter" && submit()} />
+          </div>
+          {error && <div style={{ color: COLORS.red, fontSize: 12.5 }}>{error}</div>}
+          {info && <div style={{ color: COLORS.green, fontSize: 12.5 }}>{info}</div>}
+          <button
+            onClick={submit}
+            disabled={busy}
+            style={{ padding: "10px 0", borderRadius: 4, border: "none", background: COLORS.cyan, color: "#082027", fontWeight: 600, fontSize: 13.5, opacity: busy ? 0.6 : 1 }}
+          >
+            {busy ? "Working…" : mode === "signin" ? "Sign in" : "Sign up"}
+          </button>
+          <button
+            onClick={() => { setMode(mode === "signin" ? "signup" : "signin"); setError(""); setInfo(""); }}
+            style={{ fontSize: 12.5, color: COLORS.sub, textAlign: "center" }}
+          >
+            {mode === "signin" ? "Need an account? Sign up" : "Already have an account? Sign in"}
+          </button>
+        </div>
       </div>
     </div>
-  )
+  );
 }
