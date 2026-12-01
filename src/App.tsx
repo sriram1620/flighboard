@@ -1,207 +1,213 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useAuth } from "./hooks/useAuth";
-import { useItems } from "./hooks/useItems";
-import { supabase } from "./lib/supabase";
-import { enablePushNotifications } from "./lib/push";
-import { downloadICS, itemToVEVENT } from "./lib/ics";
-import type { AiSettings, Item } from "./lib/types";
-import { Login } from "./components/Login";
-import { ItemCard } from "./components/ItemCard";
-import { ItemForm } from "./components/ItemForm";
-import { ItemDetail } from "./components/ItemDetail";
-import { CalendarView } from "./components/CalendarView";
-import { AiSettingsModal } from "./components/AiSettingsModal";
-import { useTick } from "./components/Countdown";
-import {
-  COLORS, Modal, inputStyle,
-  Plus, Search, Archive, Calendar, Bell, Cloud, Grid, Key, LogOut,
-} from "./components/ui";
+import { useMemo, useState } from 'react'
+import { AiSettingsModal } from './components/AiSettingsModal'
+import { CalendarView } from './components/CalendarView'
+import { ItemCard } from './components/ItemCard'
+import { ItemDetail } from './components/ItemDetail'
+import { ItemForm } from './components/ItemForm'
+import { Login } from './components/Login'
+import { Archive, Bell, Calendar, Cloud, Grid, Key, LogOut, Plus, Search } from './components/ui'
+import { useAttachments } from './hooks/useAttachments'
+import { useAuth } from './hooks/useAuth'
+import { useItems } from './hooks/useItems'
+import { downloadIcs } from './lib/ics'
+import { enablePush } from './lib/push'
+import type { AiSettings, BoardItem } from './lib/types'
 
-const AI_SETTINGS_KEY = "flightboard:ai-settings";
+const aiStorageKey = 'flighboard_ai_settings'
 
-export default function App() {
-  const { user, loading: authLoading, signOut } = useAuth();
-
-  if (authLoading) {
-    return <div style={{ background: COLORS.bg, minHeight: "100vh", color: COLORS.sub, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'JetBrains Mono', monospace" }}>Loading…</div>;
+function readAiSettings(): AiSettings {
+  const raw = localStorage.getItem(aiStorageKey)
+  if (!raw) {
+    return { provider: 'none', apiKey: '', model: 'gpt-4o-mini' }
   }
-  if (!user) return <Login />;
 
-  return <Board userId={user.id} onSignOut={signOut} />;
+  try {
+    return JSON.parse(raw) as AiSettings
+  } catch {
+    return { provider: 'none', apiKey: '', model: 'gpt-4o-mini' }
+  }
 }
 
-function Board({ userId, onSignOut }: { userId: string; onSignOut: () => void }) {
-  const { items, loading, create, update, remove } = useItems(userId);
-  const now = useTick();
+function App() {
+  const auth = useAuth()
+  const { items, loading, createItem, updateItem, deleteItem } = useItems(auth.user)
+  const attachments = useAttachments(auth.user)
 
-  const [view, setView] = useState<"dashboard" | "calendar" | "detail">("dashboard");
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [showForm, setShowForm] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [showAiModal, setShowAiModal] = useState(false);
-  const [aiSettings, setAiSettings] = useState<AiSettings | null>(() => {
-    try { const raw = sessionStorage.getItem(AI_SETTINGS_KEY); return raw ? JSON.parse(raw) : null; } catch { return null; }
-  });
-  const [notifStatus, setNotifStatus] = useState<string>(typeof Notification !== "undefined" ? Notification.permission : "unsupported");
-  const [notifBusy, setNotifBusy] = useState(false);
+  const [query, setQuery] = useState('')
+  const [view, setView] = useState<'board' | 'calendar'>('board')
+  const [detail, setDetail] = useState<BoardItem | null>(null)
+  const [editing, setEditing] = useState<BoardItem | null>(null)
+  const [showCreate, setShowCreate] = useState(false)
+  const [showAi, setShowAi] = useState(false)
+  const [aiSettings, setAiSettings] = useState<AiSettings>(() => readAiSettings())
 
-  const [typeFilter, setTypeFilter] = useState("all");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [showArchived, setShowArchived] = useState(false);
-  const [query, setQuery] = useState("");
-  const [sortBy, setSortBy] = useState("date");
+  const filteredItems = useMemo(
+    () =>
+      items.filter((item) => {
+        const term = query.trim().toLowerCase()
+        if (!term) {
+          return true
+        }
+        return `${item.title} ${item.organization} ${item.status}`.toLowerCase().includes(term)
+      }),
+    [items, query],
+  )
 
-  const filtered = useMemo(() => {
-    let list = items.filter((i) => (showArchived ? true : !i.archived));
-    list = list.filter((i) => (typeFilter === "all" ? true : i.type === typeFilter));
-    if (statusFilter !== "all") list = list.filter((i) => i.status === statusFilter);
-    if (query.trim()) {
-      const q = query.toLowerCase();
-      list = list.filter((i) => i.title.toLowerCase().includes(q) || i.org.toLowerCase().includes(q) || i.tags.some((t) => t.toLowerCase().includes(q)));
-    }
-    list = [...list].sort((a, b) => {
-      if (sortBy === "date") return a.date.localeCompare(b.date);
-      if (sortBy === "priority") { const rank: Record<string, number> = { High: 0, Medium: 1, Low: 2 }; return rank[a.priority] - rank[b.priority]; }
-      return a.title.localeCompare(b.title);
-    });
-    return list;
-  }, [items, typeFilter, statusFilter, query, sortBy, showArchived]);
+  function persistAiSettings(value: AiSettings) {
+    setAiSettings(value)
+    localStorage.setItem(aiStorageKey, JSON.stringify(value))
+  }
 
-  const activeItem = items.find((i) => i.id === activeId) || null;
-  const editingItem = items.find((i) => i.id === editingId) || null;
-  const allStatuses = Array.from(new Set(items.map((i) => i.status)));
-  const overdueCount = items.filter((i) => !i.archived && new Date(i.date).getTime() < now).length;
-  const dueSoon = items.filter((i) => { if (i.archived) return false; const diff = new Date(i.date).getTime() - now; return diff > 0 && diff < 3 * 86400000; }).length;
+  if (auth.loading) {
+    return <div className="p-8 text-sm text-slate-600">Loading…</div>
+  }
 
-  const saveAiSettings = (settings: AiSettings) => {
-    setAiSettings(settings);
-    try { sessionStorage.setItem(AI_SETTINGS_KEY, JSON.stringify(settings)); } catch {}
-    setShowAiModal(false);
-  };
-
-  const enableReminders = async () => {
-    setNotifBusy(true);
-    const res = await enablePushNotifications(userId);
-    setNotifBusy(false);
-    setNotifStatus(typeof Notification !== "undefined" ? Notification.permission : "unsupported");
-    if (!res.ok) alert(res.reason || "Couldn't enable push notifications.");
-  };
-
-  if (loading) {
-    return <div style={{ background: COLORS.bg, minHeight: "100vh", color: COLORS.sub, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'JetBrains Mono', monospace" }}>Loading board…</div>;
+  if (!auth.user) {
+    return <Login onSignIn={auth.signIn} onSignUp={auth.signUp} supabaseEnabled={auth.supabaseEnabled} />
   }
 
   return (
-    <div style={{ background: COLORS.bg, minHeight: "100vh", color: COLORS.text, fontFamily: "'Inter', system-ui, sans-serif" }} className="p-5 md:p-8">
-      <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
-        <div>
-          <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: COLORS.sub, letterSpacing: 1.5 }}>FLIGHT BOARD</div>
-          <div style={{ fontSize: 22, fontWeight: 700 }}>Jobs & Exams Ops</div>
-        </div>
-        <div className="flex items-center gap-3 flex-wrap">
-          <div style={{ display: "flex", gap: 14, fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
-            <div><span style={{ color: COLORS.sub }}>TRACKED </span><span style={{ color: COLORS.text, fontWeight: 700 }}>{items.filter((i) => !i.archived).length}</span></div>
-            <div><span style={{ color: COLORS.sub }}>DUE ≤3D </span><span style={{ color: COLORS.amber, fontWeight: 700 }}>{dueSoon}</span></div>
-            <div><span style={{ color: COLORS.sub }}>OVERDUE </span><span style={{ color: overdueCount ? COLORS.red : COLORS.sub, fontWeight: 700 }}>{overdueCount}</span></div>
+    <main className="min-h-screen bg-slate-50">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-2 px-4 py-3">
+          <h1 className="mr-auto text-lg font-semibold text-slate-900">Flight Board</h1>
+          <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2">
+            <Search className="h-4 w-4 text-slate-400" />
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="Search"
+              className="w-36 bg-transparent py-2 text-sm outline-none"
+            />
           </div>
-          <div className="flex items-center gap-1" title="Synced live via Supabase across every device you're signed into"
-            style={{ padding: "5px 9px", borderRadius: 4, border: `1px solid ${COLORS.green}`, color: COLORS.green, fontSize: 11 }}>
-            <Cloud size={12} /> Synced
-          </div>
-          <button onClick={enableReminders} disabled={notifBusy} title="Enable push notifications on this device"
-            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 4, border: `1px solid ${notifStatus === "granted" ? COLORS.green : COLORS.line}`, color: notifStatus === "granted" ? COLORS.green : COLORS.sub, fontSize: 12 }}>
-            <Bell size={13} /> {notifStatus === "granted" ? "Reminders on" : notifBusy ? "Enabling…" : "Enable reminders"}
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-2 text-sm"
+            onClick={() => setView(view === 'board' ? 'calendar' : 'board')}
+          >
+            {view === 'board' ? <Calendar className="h-4 w-4" /> : <Grid className="h-4 w-4" />}
+            {view === 'board' ? 'Calendar' : 'Board'}
           </button>
-          <button onClick={() => downloadICS("flightboard-all.ics", items.filter((i) => !i.archived).map(itemToVEVENT))}
-            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 4, border: `1px solid ${COLORS.line}`, color: COLORS.sub, fontSize: 12 }}>
-            <Calendar size={13} /> Export all
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-2 text-sm"
+            onClick={() => setShowAi(true)}
+          >
+            <Key className="h-4 w-4" /> AI
           </button>
-          <button onClick={() => setShowAiModal(true)} className="flex items-center gap-1"
-            style={{ padding: "6px 10px", borderRadius: 4, border: `1px solid ${aiSettings?.apiKey ? COLORS.purple : COLORS.line}`, color: aiSettings?.apiKey ? COLORS.purple : COLORS.sub, fontSize: 12 }}>
-            <Key size={13} /> {aiSettings?.apiKey ? "AI set" : "Set AI key"}
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-2 text-sm"
+            onClick={() => {
+              void enablePush()
+            }}
+          >
+            <Bell className="h-4 w-4" /> Reminders
           </button>
-          <button onClick={onSignOut} title="Sign out" style={{ padding: "6px 8px", borderRadius: 4, border: `1px solid ${COLORS.line}`, color: COLORS.sub }}>
-            <LogOut size={14} />
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-2 text-sm"
+            onClick={() => downloadIcs(items)}
+          >
+            <Cloud className="h-4 w-4" /> Export
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-2 text-sm"
+            onClick={() => setShowCreate((state) => !state)}
+          >
+            <Plus className="h-4 w-4" /> New
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-2 text-sm"
+            onClick={() => {
+              void auth.signOut()
+            }}
+          >
+            <LogOut className="h-4 w-4" /> Logout
           </button>
         </div>
-      </div>
+      </header>
 
-      <div className="flex gap-2 mb-5">
-        <button onClick={() => setView("dashboard")} className="flex items-center gap-1"
-          style={{ padding: "7px 14px", borderRadius: 4, border: `1px solid ${view !== "calendar" ? COLORS.cyan : COLORS.line}`, color: view !== "calendar" ? COLORS.cyan : COLORS.sub, fontSize: 13, background: view !== "calendar" ? "rgba(94,234,212,0.08)" : "transparent" }}>
-          <Grid size={14} /> Board
-        </button>
-        <button onClick={() => setView("calendar")} className="flex items-center gap-1"
-          style={{ padding: "7px 14px", borderRadius: 4, border: `1px solid ${view === "calendar" ? COLORS.cyan : COLORS.line}`, color: view === "calendar" ? COLORS.cyan : COLORS.sub, fontSize: 13, background: view === "calendar" ? "rgba(94,234,212,0.08)" : "transparent" }}>
-          <Calendar size={14} /> Calendar
-        </button>
-      </div>
-
-      {view === "dashboard" && (
-        <>
-          <div className="flex flex-wrap gap-2 items-center mb-5">
-            <div style={{ position: "relative", flex: "1 1 220px" }}>
-              <Search size={14} style={{ position: "absolute", left: 10, top: 10, color: COLORS.sub }} />
-              <input style={{ ...inputStyle, paddingLeft: 32 }} placeholder="Search title, org, tag..." value={query} onChange={(e) => setQuery(e.target.value)} />
+      <section className="mx-auto grid max-w-6xl gap-4 p-4 lg:grid-cols-[2fr_1fr]">
+        <div className="space-y-3">
+          {showCreate ? (
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <h2 className="mb-3 text-sm font-semibold text-slate-900">Create item</h2>
+              <ItemForm
+                userId={auth.user.id}
+                onSave={async (input) => {
+                  await createItem(input as Omit<BoardItem, 'id' | 'createdAt' | 'updatedAt'>)
+                  setShowCreate(false)
+                }}
+              />
             </div>
-            <select style={{ ...inputStyle, width: 110 }} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-              <option value="all">All types</option><option value="job">Job</option><option value="exam">Exam</option>
-            </select>
-            <select style={{ ...inputStyle, width: 140 }} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="all">All statuses</option>{allStatuses.map((s) => <option key={s} value={s}>{s}</option>)}
-            </select>
-            <select style={{ ...inputStyle, width: 130 }} value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
-              <option value="date">Sort: Date</option><option value="priority">Sort: Priority</option><option value="title">Sort: Title</option>
-            </select>
-            <button onClick={() => setShowArchived((v) => !v)}
-              style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px", borderRadius: 4, border: `1px solid ${showArchived ? COLORS.purple : COLORS.line}`, color: showArchived ? COLORS.purple : COLORS.sub, fontSize: 13 }}>
-              <Archive size={14} /> {showArchived ? "Hide archived" : "Show archived"}
-            </button>
-            <button onClick={() => { setEditingId(null); setShowForm(true); }}
-              style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 4, border: "none", background: COLORS.cyan, color: "#082027", fontWeight: 600, fontSize: 13 }}>
-              <Plus size={15} /> Add item
-            </button>
-          </div>
+          ) : null}
 
-          {filtered.length === 0 ? (
-            <div style={{ textAlign: "center", padding: "60px 20px", color: COLORS.sub, border: `1px dashed ${COLORS.line}`, borderRadius: 6 }}>
-              Nothing matches these filters. Add a job or exam, or clear a filter.
+          {editing ? (
+            <div className="rounded-lg border border-slate-200 bg-white p-4">
+              <h2 className="mb-3 text-sm font-semibold text-slate-900">Edit item</h2>
+              <ItemForm
+                userId={auth.user.id}
+                initial={editing}
+                onSave={async (input) => {
+                  await updateItem(input as BoardItem)
+                  setEditing(null)
+                }}
+              />
+            </div>
+          ) : null}
+
+          {view === 'board' ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {filteredItems.map((item) => (
+                <div key={item.id} className="space-y-1">
+                  <ItemCard item={item} onOpen={setDetail} />
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800"
+                    onClick={() => setEditing(item)}
+                  >
+                    <Archive className="h-3 w-3" /> Edit
+                  </button>
+                </div>
+              ))}
+              {!loading && filteredItems.length === 0 ? (
+                <p className="col-span-full rounded-lg border border-dashed border-slate-300 bg-white p-6 text-sm text-slate-600">
+                  No items yet.
+                </p>
+              ) : null}
             </div>
           ) : (
-            <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
-              {filtered.map((item) => <ItemCard key={item.id} item={item} now={now} onOpen={(id) => { setActiveId(id); setView("detail"); }} />)}
+            <CalendarView items={filteredItems} onSelect={setDetail} />
+          )}
+        </div>
+
+        <aside>
+          {detail ? (
+            <ItemDetail
+              item={detail}
+              attachments={attachments.forItem(detail.id)}
+              aiSettings={aiSettings}
+              onUpload={attachments.upload}
+              onRemoveAttachment={attachments.remove}
+              onDelete={async (id) => {
+                await deleteItem(id)
+                setDetail(null)
+              }}
+            />
+          ) : (
+            <div className="rounded-lg border border-dashed border-slate-300 bg-white p-6 text-sm text-slate-600">
+              Select an item to see details.
             </div>
           )}
-        </>
-      )}
+        </aside>
+      </section>
 
-      {view === "calendar" && <CalendarView items={items} onOpen={(id) => { setActiveId(id); setView("detail"); }} />}
-
-      {view === "detail" && activeItem && (
-        <ItemDetail
-          item={activeItem}
-          now={now}
-          userId={userId}
-          aiSettings={aiSettings}
-          onBack={() => setView("dashboard")}
-          onUpdate={update}
-          onDelete={(id) => { remove(id); setView("dashboard"); }}
-          onEdit={(id) => { setEditingId(id); setShowForm(true); }}
-          onNeedSettings={() => setShowAiModal(true)}
-        />
-      )}
-
-      {showForm && (
-        <Modal title={editingItem ? "Edit item" : "Add job or exam"} onClose={() => setShowForm(false)}>
-          <ItemForm
-            initial={editingItem}
-            onSave={(data) => { if (editingItem) update(editingItem.id, data); else create(data as Partial<Item>); setShowForm(false); }}
-            onCancel={() => setShowForm(false)}
-          />
-        </Modal>
-      )}
-
-      {showAiModal && <AiSettingsModal initial={aiSettings} onSave={saveAiSettings} onClose={() => setShowAiModal(false)} />}
-    </div>
-  );
+      <AiSettingsModal open={showAi} value={aiSettings} onClose={() => setShowAi(false)} onChange={persistAiSettings} />
+    </main>
+  )
 }
+
+export default App

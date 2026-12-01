@@ -1,62 +1,43 @@
-import { useState } from "react";
-import type { AiSettings, Item } from "../lib/types";
-import { generatePrepPlan, type AiPrepResult } from "../lib/ai";
-import { COLORS, FieldLabel, Sparkles, Loader2 } from "./ui";
+import { useState } from 'react'
+import { generatePrepPlan } from '../lib/ai'
+import type { AiSettings, BoardItem, PrepSuggestion } from '../lib/types'
+import { Button } from './ui'
 
-export function AiPrepPanel({
-  item,
-  aiSettings,
-  onApply,
-  onNeedSettings,
-}: {
-  item: Item;
-  aiSettings: AiSettings | null;
-  onApply: (result: AiPrepResult) => void;
-  onNeedSettings: () => void;
-}) {
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const [result, setResult] = useState<AiPrepResult | null>(null);
+interface AiPrepPanelProps {
+  item: BoardItem
+  settings: AiSettings
+}
 
-  const generate = async () => {
-    if (!aiSettings || !aiSettings.apiKey) { onNeedSettings(); return; }
-    setLoading(true); setError(""); setResult(null);
-    try {
-      const r = await generatePrepPlan(aiSettings, item);
-      setResult(r);
-    } catch (e: any) {
-      setError(e.message || "Something went wrong calling the API.");
-    } finally {
-      setLoading(false);
-    }
-  };
+export function AiPrepPanel({ item, settings }: AiPrepPanelProps) {
+  const [loading, setLoading] = useState(false)
+  const [result, setResult] = useState<PrepSuggestion | null>(null)
+
+  async function run() {
+    setLoading(true)
+    const response = await generatePrepPlan(item, settings)
+    setResult(response)
+    setLoading(false)
+  }
 
   return (
-    <div style={{ background: COLORS.panel, border: `1px solid ${COLORS.purple}44`, borderRadius: 6, padding: 18 }}>
-      <div className="flex items-center justify-between mb-3">
-        <div className="flex items-center gap-2"><Sparkles size={15} color={COLORS.purple} /><FieldLabel>AI prep assistant</FieldLabel></div>
-        <button onClick={generate} disabled={loading}
-          style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 12px", borderRadius: 4, border: `1px solid ${COLORS.purple}`, color: COLORS.purple, fontSize: 12.5, opacity: loading ? 0.6 : 1 }}>
-          {loading ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-          {loading ? "Thinking…" : "Generate prep plan"}
-        </button>
+    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+      <div className="mb-2 flex items-center justify-between">
+        <h4 className="text-sm font-semibold text-slate-900">AI Prep</h4>
+        <Button className="px-2 py-1 text-xs" onClick={() => void run()} disabled={loading}>
+          {loading ? 'Thinking…' : 'Generate'}
+        </Button>
       </div>
-      {error && <div style={{ color: COLORS.red, fontSize: 12.5, marginBottom: 8 }}>{error}</div>}
-      {result && (
-        <div className="flex flex-col gap-3">
-          <div style={{ fontSize: 13, color: COLORS.text, lineHeight: 1.5 }}>{result.summary}</div>
-          <ul style={{ fontSize: 13, color: COLORS.sub, paddingLeft: 18, lineHeight: 1.6 }}>
-            {(result.steps || []).map((s, i) => <li key={i}>{s}</li>)}
+      {!result ? <p className="text-xs text-slate-600">Generate interview/exam prep for this item.</p> : null}
+      {result ? (
+        <div className="space-y-2 text-xs text-slate-700">
+          <p className="font-medium">{result.summary}</p>
+          <ul className="list-inside list-disc">
+            {result.steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
           </ul>
-          <button onClick={() => { onApply(result); setResult(null); }}
-            style={{ alignSelf: "flex-start", padding: "7px 14px", borderRadius: 4, border: "none", background: COLORS.purple, color: "#1A0F2E", fontSize: 12.5, fontWeight: 600 }}>
-            Add these steps to checklist
-          </button>
         </div>
-      )}
-      {!result && !error && !loading && (
-        <div style={{ fontSize: 12.5, color: COLORS.sub, fontStyle: "italic" }}>Generates a tailored study/prep checklist for this specific item.</div>
-      )}
+      ) : null}
     </div>
-  );
+  )
 }

@@ -1,46 +1,44 @@
-export type ItemType = "job" | "exam";
-
-export interface PlanStep {
-  id: string;
-  text: string;
-  done: boolean;
-}
+export type ItemType = 'job' | 'exam'
+export type ItemStatus = 'wishlist' | 'applied' | 'interview' | 'offer' | 'rejected' | 'scheduled' | 'completed'
 
 export interface Attachment {
-  id: string;
-  item_id: string;
-  name: string;
-  mime_type: string | null;
-  size: number | null;
-  storage_path: string;
-  uploaded_at: string;
+  id: string
+  itemId: string
+  name: string
+  url: string
+  createdAt: string
 }
 
-export interface Item {
-  id: string;
-  user_id: string;
-  type: ItemType;
-  title: string;
-  org: string;
-  status: string;
-  date: string; // ISO timestamp
-  priority: "High" | "Medium" | "Low";
-  tags: string[];
-  notes: string;
-  plan_steps: PlanStep[];
-  archived: boolean;
-  notified_24h: boolean;
-  notified_1h: boolean;
-  created_at: string;
-  updated_at: string;
+export interface BoardItem {
+  id: string
+  userId: string
+  title: string
+  organization: string
+  type: ItemType
+  status: ItemStatus
+  description?: string
+  link?: string
+  dueDate?: string
+  reminderAt?: string
+  archived: boolean
+  createdAt: string
+  updatedAt: string
 }
 
-export const JOB_STATUSES = ["Wishlist", "Applied", "Interview", "Offer", "Rejected", "Withdrawn"];
-export const EXAM_STATUSES = ["Preparing", "Registered", "Admit Card", "Result Awaited", "Cleared", "Not Cleared"];
+export interface UserProfile {
+  id: string
+  email: string
+  isGuest: boolean
+}
 
 export interface AiSettings {
-  provider: "anthropic" | "openai" | "gemini";
-  baseUrl: string;
-  model: string;
-  apiKey: string;
+  provider: 'openai' | 'anthropic' | 'none'
+  apiKey: string
+  model: string
+}
+
+export interface PrepSuggestion {
+  summary: string
+  steps: string[]
+  questions: string[]
 }
