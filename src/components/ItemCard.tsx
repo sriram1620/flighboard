@@ -1,42 +1,24 @@
-import type { Item } from "../lib/types";
-import { Countdown } from "./Countdown";
-import { COLORS, Pill, ProgressBar, statusTone, priorityTone } from "./ui";
+import { Countdown } from './Countdown'
+import type { BoardItem } from '../lib/types'
 
-export function progressOf(item: Item) {
-  if (!item.plan_steps.length) return 0;
-  return Math.round((item.plan_steps.filter((s) => s.done).length / item.plan_steps.length) * 100);
-}
-
-export function ItemCard({ item, now, onOpen }: { item: Item; now: number; onOpen: (id: string) => void }) {
-  const pct = progressOf(item);
+export function ItemCard({ item, onOpen }: { item: BoardItem; onOpen: (item: BoardItem) => void }) {
   return (
-    <div
-      onClick={() => onOpen(item.id)}
-      className="cursor-pointer"
-      style={{ background: COLORS.panel, border: `1px solid ${COLORS.line}`, borderRadius: 6, padding: 16, display: "flex", flexDirection: "column", gap: 10, transition: "border-color 0.15s ease", opacity: item.archived ? 0.55 : 1 }}
-      onMouseEnter={(e) => (e.currentTarget.style.borderColor = COLORS.cyan + "55")}
-      onMouseLeave={(e) => (e.currentTarget.style.borderColor = COLORS.line)}
+    <button
+      type="button"
+      onClick={() => onOpen(item)}
+      className="w-full rounded-lg border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-indigo-300"
     >
-      <div className="flex items-start justify-between gap-2">
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 15, fontWeight: 600, color: COLORS.text }} className="truncate">{item.title}</div>
-          <div style={{ fontSize: 12.5, color: COLORS.sub }} className="truncate">{item.org}</div>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <p className="text-xs uppercase tracking-wide text-slate-500">{item.type}</p>
+          <h3 className="text-sm font-semibold text-slate-900">{item.title}</h3>
+          <p className="text-sm text-slate-600">{item.organization}</p>
         </div>
-        <Pill tone={item.type === "job" ? "cyan" : "amber"}>{item.type}</Pill>
+        <span className="rounded-full bg-slate-100 px-2 py-1 text-xs text-slate-700">{item.status}</span>
       </div>
-      <Countdown date={item.date} now={now} />
-      <div className="flex items-center gap-2 flex-wrap">
-        <Pill tone={statusTone(item.status)}>{item.status}</Pill>
-        <Pill tone={priorityTone(item.priority)}>{item.priority}</Pill>
-        {item.archived && <Pill tone="purple">Archived</Pill>}
-        {item.tags.slice(0, 2).map((t) => <Pill key={t}>{t}</Pill>)}
+      <div className="mt-3">
+        <Countdown dueDate={item.dueDate} />
       </div>
-      <div>
-        <div className="flex justify-between mb-1" style={{ fontSize: 10.5, color: COLORS.sub, fontFamily: "'JetBrains Mono', monospace" }}>
-          <span>PREP PROGRESS</span><span>{pct}%</span>
-        </div>
-        <ProgressBar pct={pct} />
-      </div>
-    </div>
-  );
+    </button>
+  )
 }

@@ -1,46 +1,40 @@
-import { supabase } from "./supabase";
-
 function urlBase64ToUint8Array(base64String: string): BufferSource {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
-  const rawData = atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
-  return outputArray.buffer;
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const rawData = window.atob(base64)
+  const outputArray = new Uint8Array(rawData.length)
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i)
+  }
+  return outputArray as BufferSource
 }
 
-export async function enablePushNotifications(userId: string): Promise<{ ok: boolean; reason?: string }> {
-  if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
-    return { ok: false, reason: "This browser doesn't support push notifications." };
-  }
-  const vapidPublicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY as string | undefined;
-  if (!vapidPublicKey) {
-    return { ok: false, reason: "VITE_VAPID_PUBLIC_KEY is not set — see README push notifications section." };
+export async function enablePush(): Promise<boolean> {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return false
   }
 
-  const permission = await Notification.requestPermission();
-  if (permission !== "granted") return { ok: false, reason: "Notification permission was not granted." };
-
-  const registration = await navigator.serviceWorker.ready;
-  let subscription = await registration.pushManager.getSubscription();
-  if (!subscription) {
-    subscription = await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
-    });
+  const permission = await Notification.requestPermission()
+  if (permission !== 'granted') {
+    return false
   }
 
-  const json = subscription.toJSON();
-  const { error } = await supabase.from("push_subscriptions").upsert(
-    {
-      user_id: userId,
-      endpoint: json.endpoint,
-      p256dh: json.keys?.p256dh,
-      auth: json.keys?.auth,
-    },
-    { onConflict: "endpoint" }
-  );
-  if (error) return { ok: false, reason: error.message };
+  const registration = await navigator.serviceWorker.ready
+  const vapidKey = import.meta.env.VITE_VAPID_PUBLIC_KEY
 
-  return { ok: true };
+  if (!vapidKey) {
+    return true
+  }
+
+  const existing = await registration.pushManager.getSubscription()
+  if (existing) {
+    return true
+  }
+
+  await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(vapidKey),
+  })
+
+  return true
 }
