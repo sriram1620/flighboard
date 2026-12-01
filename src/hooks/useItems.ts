@@ -1,163 +1,77 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { hasSupabaseConfig, supabase } from '../lib/supabase'
-import type { BoardItem, UserProfile } from '../lib/types'
+import { useEffect, useRef, useState, useCallback } from "react";
+import { supabase } from "../lib/supabase";
+import type { Item } from "../lib/types";
 
-function localKey(userId: string): string {
-  return `flighboard_items_${userId}`
-}
+export function useItems(userId: string | undefined) {
+  const [items, setItems] = useState<Item[]>([]);
+  const [loading, setLoading] = useState(true);
+  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
 
-function readLocalItems(userId: string): BoardItem[] {
-  const raw = localStorage.getItem(localKey(userId))
-  if (!raw) {
-    return []
-  }
-  try {
-    return JSON.parse(raw) as BoardItem[]
-  } catch {
-    return []
-  }
-}
-
-function writeLocalItems(userId: string, items: BoardItem[]): void {
-  localStorage.setItem(localKey(userId), JSON.stringify(items))
-}
-
-export function useItems(user: UserProfile | null) {
-  const [items, setItems] = useState<BoardItem[]>([])
-  const [loading, setLoading] = useState(true)
-
-  const load = useCallback(async () => {
-    if (!user) {
-      setItems([])
-      setLoading(false)
-      return
-    }
-
-    if (!hasSupabaseConfig || !supabase || user.isGuest) {
-      setItems(readLocalItems(user.id))
-      setLoading(false)
-      return
-    }
-
+  const refetch = useCallback(async () => {
+    if (!userId) return;
     const { data, error } = await supabase
-      .from('items')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('updated_at', { ascending: false })
-
-    if (error) {
-      setItems([])
-    } else {
-      setItems(
-        data.map((row) => ({
-          id: row.id,
-          userId: row.user_id,
-          title: row.title,
-          organization: row.organization,
-          type: row.type,
-          status: row.status,
-          description: row.description ?? undefined,
-          link: row.link ?? undefined,
-          dueDate: row.due_date ?? undefined,
-          reminderAt: row.reminder_at ?? undefined,
-          archived: row.archived,
-          createdAt: row.created_at,
-          updatedAt: row.updated_at,
-        })),
-      )
-    }
-
-    setLoading(false)
-  }, [user])
+      .from("items")
+      .select("*")
+      .order("date", { ascending: true });
+    if (!error && data) setItems(data as Item[]);
+  }, [userId]);
 
   useEffect(() => {
-    void load()
-  }, [load])
+    if (!userId) return;
+    setLoading(true);
+    refetch().finally(() => setLoading(false));
 
-  const api = useMemo(
-    () => ({
-      items,
-      loading,
-      async createItem(input: Omit<BoardItem, 'id' | 'createdAt' | 'updatedAt'>) {
-        const now = new Date().toISOString()
-        const newItem: BoardItem = { ...input, id: crypto.randomUUID(), createdAt: now, updatedAt: now }
-
-        if (!user) {
-          return
+    // Realtime: any insert/update/delete on this user's rows (RLS-scoped) pushes here instantly.
+    const channel = supabase
+      .channel("items-changes")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "items", filter: `user_id=eq.${userId}` },
+        (payload) => {
+          setItems((prev) => {
+            if (payload.eventType === "INSERT") {
+              const row = payload.new as Item;
+              if (prev.some((i) => i.id === row.id)) return prev;
+              return [...prev, row].sort((a, b) => a.date.localeCompare(b.date));
+            }
+            if (payload.eventType === "UPDATE") {
+              const row = payload.new as Item;
+              return prev.map((i) => (i.id === row.id ? row : i));
+            }
+            if (payload.eventType === "DELETE") {
+              const row = payload.old as Item;
+              return prev.filter((i) => i.id !== row.id);
+            }
+            return prev;
+          });
         }
+      )
+      .subscribe();
+    channelRef.current = channel;
 
-        if (!hasSupabaseConfig || !supabase || user.isGuest) {
-          const next = [newItem, ...items]
-          setItems(next)
-          writeLocalItems(user.id, next)
-          return
-        }
+    return () => {
+      if (channelRef.current) supabase.removeChannel(channelRef.current);
+    };
+  }, [userId, refetch]);
 
-        await supabase.from('items').insert({
-          id: newItem.id,
-          user_id: newItem.userId,
-          title: newItem.title,
-          organization: newItem.organization,
-          type: newItem.type,
-          status: newItem.status,
-          description: newItem.description ?? null,
-          link: newItem.link ?? null,
-          due_date: newItem.dueDate ?? null,
-          reminder_at: newItem.reminderAt ?? null,
-          archived: newItem.archived,
-        })
+  const create = async (item: Partial<Item>) => {
+    if (!userId) return;
+    const { error } = await supabase.from("items").insert({ ...item, user_id: userId });
+    if (error) throw error;
+  };
 
-        await load()
-      },
-      async updateItem(item: BoardItem) {
-        const updated = { ...item, updatedAt: new Date().toISOString() }
+  const update = async (id: string, patch: Partial<Item>) => {
+    const { error } = await supabase
+      .from("items")
+      .update({ ...patch, updated_at: new Date().toISOString() })
+      .eq("id", id);
+    if (error) throw error;
+  };
 
-        if (!user) {
-          return
-        }
+  const remove = async (id: string) => {
+    const { error } = await supabase.from("items").delete().eq("id", id);
+    if (error) throw error;
+  };
 
-        if (!hasSupabaseConfig || !supabase || user.isGuest) {
-          const next = items.map((existing) => (existing.id === item.id ? updated : existing))
-          setItems(next)
-          writeLocalItems(user.id, next)
-          return
-        }
-
-        await supabase
-          .from('items')
-          .update({
-            title: updated.title,
-            organization: updated.organization,
-            type: updated.type,
-            status: updated.status,
-            description: updated.description ?? null,
-            link: updated.link ?? null,
-            due_date: updated.dueDate ?? null,
-            reminder_at: updated.reminderAt ?? null,
-            archived: updated.archived,
-          })
-          .eq('id', updated.id)
-
-        await load()
-      },
-      async deleteItem(id: string) {
-        if (!user) {
-          return
-        }
-
-        if (!hasSupabaseConfig || !supabase || user.isGuest) {
-          const next = items.filter((item) => item.id !== id)
-          setItems(next)
-          writeLocalItems(user.id, next)
-          return
-        }
-
-        await supabase.from('items').delete().eq('id', id)
-        await load()
-      },
-    }),
-    [items, load, loading, user],
-  )
-
-  return api
+  return { items, loading, create, update, remove, refetch };
 }

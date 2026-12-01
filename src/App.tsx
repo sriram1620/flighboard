@@ -1,337 +1,207 @@
-import { useMemo, useState } from 'react'
-import { AiSettingsModal } from './components/AiSettingsModal'
-import { CalendarView } from './components/CalendarView'
-import { ItemCard } from './components/ItemCard'
-import { ItemDetail } from './components/ItemDetail'
-import { ItemForm } from './components/ItemForm'
-import { Login } from './components/Login'
-import { Archive, Bell, Calendar, Cloud, Grid, Key, LogOut, Plus, Search } from './components/ui'
-import { useAttachments } from './hooks/useAttachments'
-import { useAuth } from './hooks/useAuth'
-import { useItems } from './hooks/useItems'
-import { downloadIcs } from './lib/ics'
-import { enablePush } from './lib/push'
-import type { AiSettings, BoardItem, ItemStatus } from './lib/types'
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useAuth } from "./hooks/useAuth";
+import { useItems } from "./hooks/useItems";
+import { supabase } from "./lib/supabase";
+import { enablePushNotifications } from "./lib/push";
+import { downloadICS, itemToVEVENT } from "./lib/ics";
+import type { AiSettings, Item } from "./lib/types";
+import { Login } from "./components/Login";
+import { ItemCard } from "./components/ItemCard";
+import { ItemForm } from "./components/ItemForm";
+import { ItemDetail } from "./components/ItemDetail";
+import { CalendarView } from "./components/CalendarView";
+import { AiSettingsModal } from "./components/AiSettingsModal";
+import { useTick } from "./components/Countdown";
+import {
+  COLORS, Modal, inputStyle,
+  Plus, Search, Archive, Calendar, Bell, Cloud, Grid, Key, LogOut,
+} from "./components/ui";
 
-const aiStorageKey = 'flighboard_ai_settings'
-const statuses: ItemStatus[] = ['wishlist', 'applied', 'interview', 'offer', 'rejected', 'scheduled', 'completed']
-const actionStyle =
-  'inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-700 shadow-sm transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500'
+const AI_SETTINGS_KEY = "flightboard:ai-settings";
 
-function readAiSettings(): AiSettings {
-  const raw = localStorage.getItem(aiStorageKey)
-  if (!raw) {
-    return { provider: 'none', apiKey: '', model: 'gpt-4o-mini' }
+export default function App() {
+  const { user, loading: authLoading, signOut } = useAuth();
+
+  if (authLoading) {
+    return <div style={{ background: COLORS.bg, minHeight: "100vh", color: COLORS.sub, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'JetBrains Mono', monospace" }}>Loading…</div>;
   }
+  if (!user) return <Login />;
 
-  try {
-    return JSON.parse(raw) as AiSettings
-  } catch {
-    return { provider: 'none', apiKey: '', model: 'gpt-4o-mini' }
-  }
+  return <Board userId={user.id} onSignOut={signOut} />;
 }
 
-function App() {
-  const auth = useAuth()
-  const { items, loading, createItem, updateItem, deleteItem } = useItems(auth.user)
-  const attachments = useAttachments(auth.user)
+function Board({ userId, onSignOut }: { userId: string; onSignOut: () => void }) {
+  const { items, loading, create, update, remove } = useItems(userId);
+  const now = useTick();
 
-  const [query, setQuery] = useState('')
-  const [statusFilter, setStatusFilter] = useState<ItemStatus | 'all'>('all')
-  const [view, setView] = useState<'board' | 'calendar'>('board')
-  const [detail, setDetail] = useState<BoardItem | null>(null)
-  const [editing, setEditing] = useState<BoardItem | null>(null)
-  const [showCreate, setShowCreate] = useState(false)
-  const [showAi, setShowAi] = useState(false)
-  const [aiSettings, setAiSettings] = useState<AiSettings>(() => readAiSettings())
+  const [view, setView] = useState<"dashboard" | "calendar" | "detail">("dashboard");
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [showAiModal, setShowAiModal] = useState(false);
+  const [aiSettings, setAiSettings] = useState<AiSettings | null>(() => {
+    try { const raw = sessionStorage.getItem(AI_SETTINGS_KEY); return raw ? JSON.parse(raw) : null; } catch { return null; }
+  });
+  const [notifStatus, setNotifStatus] = useState<string>(typeof Notification !== "undefined" ? Notification.permission : "unsupported");
+  const [notifBusy, setNotifBusy] = useState(false);
 
-  const filteredItems = useMemo(
-    () =>
-      items.filter((item) => {
-        const term = query.trim().toLowerCase()
-        const matchesQuery = !term || `${item.title} ${item.organization} ${item.status}`.toLowerCase().includes(term)
-        return matchesQuery && (statusFilter === 'all' || item.status === statusFilter)
-      }),
-    [items, query, statusFilter],
-  )
-  const activeCount = items.filter((item) => !item.archived && !['completed', 'rejected'].includes(item.status)).length
-  const interviewCount = items.filter((item) => !item.archived && item.status === 'interview').length
-  const offerCount = items.filter((item) => !item.archived && item.status === 'offer').length
+  const [typeFilter, setTypeFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [showArchived, setShowArchived] = useState(false);
+  const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState("date");
 
-  function persistAiSettings(value: AiSettings) {
-    setAiSettings(value)
-    localStorage.setItem(aiStorageKey, JSON.stringify(value))
-  }
+  const filtered = useMemo(() => {
+    let list = items.filter((i) => (showArchived ? true : !i.archived));
+    list = list.filter((i) => (typeFilter === "all" ? true : i.type === typeFilter));
+    if (statusFilter !== "all") list = list.filter((i) => i.status === statusFilter);
+    if (query.trim()) {
+      const q = query.toLowerCase();
+      list = list.filter((i) => i.title.toLowerCase().includes(q) || i.org.toLowerCase().includes(q) || i.tags.some((t) => t.toLowerCase().includes(q)));
+    }
+    list = [...list].sort((a, b) => {
+      if (sortBy === "date") return a.date.localeCompare(b.date);
+      if (sortBy === "priority") { const rank: Record<string, number> = { High: 0, Medium: 1, Low: 2 }; return rank[a.priority] - rank[b.priority]; }
+      return a.title.localeCompare(b.title);
+    });
+    return list;
+  }, [items, typeFilter, statusFilter, query, sortBy, showArchived]);
 
-  if (auth.loading) {
-    return <div className="p-8 text-sm text-slate-600">Loading…</div>
-  }
+  const activeItem = items.find((i) => i.id === activeId) || null;
+  const editingItem = items.find((i) => i.id === editingId) || null;
+  const allStatuses = Array.from(new Set(items.map((i) => i.status)));
+  const overdueCount = items.filter((i) => !i.archived && new Date(i.date).getTime() < now).length;
+  const dueSoon = items.filter((i) => { if (i.archived) return false; const diff = new Date(i.date).getTime() - now; return diff > 0 && diff < 3 * 86400000; }).length;
 
-  if (!auth.user) {
-    return <Login onSignIn={auth.signIn} onSignUp={auth.signUp} supabaseEnabled={auth.supabaseEnabled} />
+  const saveAiSettings = (settings: AiSettings) => {
+    setAiSettings(settings);
+    try { sessionStorage.setItem(AI_SETTINGS_KEY, JSON.stringify(settings)); } catch {}
+    setShowAiModal(false);
+  };
+
+  const enableReminders = async () => {
+    setNotifBusy(true);
+    const res = await enablePushNotifications(userId);
+    setNotifBusy(false);
+    setNotifStatus(typeof Notification !== "undefined" ? Notification.permission : "unsupported");
+    if (!res.ok) alert(res.reason || "Couldn't enable push notifications.");
+  };
+
+  if (loading) {
+    return <div style={{ background: COLORS.bg, minHeight: "100vh", color: COLORS.sub, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'JetBrains Mono', monospace" }}>Loading board…</div>;
   }
 
   return (
-    <main className="min-h-screen bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-indigo-100/60 via-slate-50 to-slate-100">
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-4 py-3 sm:px-6 lg:px-8">
-          <div className="mr-auto flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-lg font-bold text-white shadow-lg shadow-indigo-200">
-              F
-            </div>
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-slate-950">Flight Board</h1>
-              <p className="hidden text-xs text-slate-500 sm:block">Your career, in motion</p>
-            </div>
+    <div style={{ background: COLORS.bg, minHeight: "100vh", color: COLORS.text, fontFamily: "'Inter', system-ui, sans-serif" }} className="p-5 md:p-8">
+      <div className="flex items-center justify-between mb-6 flex-wrap gap-3">
+        <div>
+          <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: COLORS.sub, letterSpacing: 1.5 }}>FLIGHT BOARD</div>
+          <div style={{ fontSize: 22, fontWeight: 700 }}>Jobs & Exams Ops</div>
+        </div>
+        <div className="flex items-center gap-3 flex-wrap">
+          <div style={{ display: "flex", gap: 14, fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
+            <div><span style={{ color: COLORS.sub }}>TRACKED </span><span style={{ color: COLORS.text, fontWeight: 700 }}>{items.filter((i) => !i.archived).length}</span></div>
+            <div><span style={{ color: COLORS.sub }}>DUE ≤3D </span><span style={{ color: COLORS.amber, fontWeight: 700 }}>{dueSoon}</span></div>
+            <div><span style={{ color: COLORS.sub }}>OVERDUE </span><span style={{ color: overdueCount ? COLORS.red : COLORS.sub, fontWeight: 700 }}>{overdueCount}</span></div>
           </div>
-          <button
-            type="button"
-            className={actionStyle}
-            onClick={() => setShowAi(true)}
-          >
-            <Key className="h-4 w-4" /> <span className="hidden sm:inline">AI prep</span>
+          <div className="flex items-center gap-1" title="Synced live via Supabase across every device you're signed into"
+            style={{ padding: "5px 9px", borderRadius: 4, border: `1px solid ${COLORS.green}`, color: COLORS.green, fontSize: 11 }}>
+            <Cloud size={12} /> Synced
+          </div>
+          <button onClick={enableReminders} disabled={notifBusy} title="Enable push notifications on this device"
+            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 4, border: `1px solid ${notifStatus === "granted" ? COLORS.green : COLORS.line}`, color: notifStatus === "granted" ? COLORS.green : COLORS.sub, fontSize: 12 }}>
+            <Bell size={13} /> {notifStatus === "granted" ? "Reminders on" : notifBusy ? "Enabling…" : "Enable reminders"}
           </button>
-          <button
-            type="button"
-            className={actionStyle}
-            onClick={() => {
-              void enablePush()
-            }}
-          >
-            <Bell className="h-4 w-4" /> <span className="hidden sm:inline">Reminders</span>
+          <button onClick={() => downloadICS("flightboard-all.ics", items.filter((i) => !i.archived).map(itemToVEVENT))}
+            style={{ display: "flex", alignItems: "center", gap: 5, padding: "6px 10px", borderRadius: 4, border: `1px solid ${COLORS.line}`, color: COLORS.sub, fontSize: 12 }}>
+            <Calendar size={13} /> Export all
           </button>
-          <button
-            type="button"
-            className={actionStyle}
-            onClick={() => downloadIcs(items)}
-          >
-            <Cloud className="h-4 w-4" /> <span className="hidden sm:inline">Export</span>
+          <button onClick={() => setShowAiModal(true)} className="flex items-center gap-1"
+            style={{ padding: "6px 10px", borderRadius: 4, border: `1px solid ${aiSettings?.apiKey ? COLORS.purple : COLORS.line}`, color: aiSettings?.apiKey ? COLORS.purple : COLORS.sub, fontSize: 12 }}>
+            <Key size={13} /> {aiSettings?.apiKey ? "AI set" : "Set AI key"}
           </button>
-          <button
-            type="button"
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-md shadow-indigo-200 transition hover:bg-indigo-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
-            onClick={() => setShowCreate((state) => !state)}
-          >
-            <Plus className="h-4 w-4" /> <span className="hidden sm:inline">Add item</span>
-          </button>
-          <button
-            type="button"
-            className={actionStyle}
-            aria-label="Log out"
-            onClick={() => {
-              void auth.signOut()
-            }}
-          >
-            <LogOut className="h-4 w-4" />
+          <button onClick={onSignOut} title="Sign out" style={{ padding: "6px 8px", borderRadius: 4, border: `1px solid ${COLORS.line}`, color: COLORS.sub }}>
+            <LogOut size={14} />
           </button>
         </div>
-      </header>
-
-      <div className="mx-auto max-w-7xl space-y-7 px-4 py-8 sm:px-6 lg:px-8 lg:py-10">
-        <section className="relative overflow-hidden rounded-3xl bg-slate-950 px-6 py-8 shadow-xl shadow-slate-300/50 sm:px-9 sm:py-10">
-          <div className="absolute -right-16 -top-32 h-80 w-80 rounded-full bg-indigo-500/25 blur-3xl" />
-          <div className="absolute -bottom-48 right-1/3 h-72 w-72 rounded-full bg-violet-500/20 blur-3xl" />
-          <div className="relative max-w-2xl">
-            <p className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs font-medium uppercase tracking-[0.16em] text-indigo-200">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              Your personal command center
-            </p>
-            <h2 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">Make your next move count.</h2>
-            <p className="mt-3 max-w-xl text-sm leading-6 text-slate-300 sm:text-base">
-              Keep every application, interview, and exam on track. A clear view of what is next makes the whole journey
-              feel closer.
-            </p>
-          </div>
-          <div className="relative mt-8 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {[
-              { label: 'Total tracked', value: items.length, tone: 'text-white' },
-              { label: 'In progress', value: activeCount, tone: 'text-indigo-200' },
-              { label: 'Interviews', value: interviewCount, tone: 'text-amber-200' },
-              { label: 'Offers', value: offerCount, tone: 'text-emerald-200' },
-            ].map((stat) => (
-              <div key={stat.label} className="rounded-2xl border border-white/10 bg-white/[0.06] px-4 py-3 backdrop-blur">
-                <p className="text-xs font-medium text-slate-400">{stat.label}</p>
-                <p className={`mt-1 text-2xl font-semibold tracking-tight ${stat.tone}`}>{stat.value}</p>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
-          <div className="min-w-0 space-y-5">
-          {showCreate ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-              <h2 className="mb-4 text-base font-semibold text-slate-900">Create a new item</h2>
-              <ItemForm
-                userId={auth.user.id}
-                onSave={async (input) => {
-                  await createItem(input as Omit<BoardItem, 'id' | 'createdAt' | 'updatedAt'>)
-                  setShowCreate(false)
-                }}
-              />
-            </div>
-          ) : null}
-
-          {editing ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-              <h2 className="mb-4 text-base font-semibold text-slate-900">Edit item</h2>
-              <ItemForm
-                userId={auth.user.id}
-                initial={editing}
-                onSave={async (input) => {
-                  await updateItem(input as BoardItem)
-                  setEditing(null)
-                }}
-              />
-            </div>
-          ) : null}
-
-          <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:flex-row sm:items-center sm:p-4">
-            <label className="flex min-w-0 flex-1 items-center gap-3 rounded-xl bg-slate-50 px-3">
-              <Search className="h-4 w-4 shrink-0 text-slate-400" />
-              <input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search your applications..."
-                aria-label="Search items"
-                className="min-w-0 flex-1 bg-transparent py-3 text-sm text-slate-800 outline-none placeholder:text-slate-400"
-              />
-            </label>
-            <label className="flex items-center gap-2 px-1 text-xs font-medium text-slate-500">
-              <span className="sr-only">Filter by status</span>
-              <select
-                value={statusFilter}
-                onChange={(event) => setStatusFilter(event.target.value as ItemStatus | 'all')}
-                className="rounded-xl border border-slate-200 bg-white px-3 py-3 text-sm text-slate-700 outline-none transition focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
-              >
-                <option value="all">All statuses</option>
-                {statuses.map((status) => (
-                  <option key={status} value={status}>
-                    {status.charAt(0).toUpperCase() + status.slice(1)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <h2 className="text-xl font-semibold tracking-tight text-slate-900">Your pipeline</h2>
-              <p className="mt-1 text-sm text-slate-500">
-                {filteredItems.length} {filteredItems.length === 1 ? 'item' : 'items'}
-                {statusFilter !== 'all' ? ` · ${statusFilter}` : ''}
-              </p>
-            </div>
-            <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm" aria-label="Choose view">
-              <button
-                type="button"
-                onClick={() => setView('board')}
-                aria-pressed={view === 'board'}
-                className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
-                  view === 'board' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-900'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2"><Grid className="h-4 w-4" />Board</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setView('calendar')}
-                aria-pressed={view === 'calendar'}
-                className={`rounded-lg px-3 py-2 text-sm font-medium transition ${
-                  view === 'calendar' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-500 hover:text-slate-900'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2"><Calendar className="h-4 w-4" />Calendar</span>
-              </button>
-            </div>
-          </div>
-
-          {view === 'board' ? (
-            <div className="grid gap-4 sm:grid-cols-2">
-              {filteredItems.map((item) => (
-                <div key={item.id} className="group space-y-2">
-                  <ItemCard item={item} onOpen={setDetail} />
-                  <button
-                    type="button"
-                    className="ml-1 inline-flex items-center gap-1 text-xs font-medium text-slate-500 transition hover:text-indigo-700"
-                    onClick={() => setEditing(item)}
-                  >
-                    <Archive className="h-3 w-3" /> Edit
-                  </button>
-                </div>
-              ))}
-              {loading ? (
-                <div className="col-span-full rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-                  Loading your pipeline…
-                </div>
-              ) : filteredItems.length === 0 && !showCreate ? (
-                <div className="col-span-full rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
-                    <Plus className="h-5 w-5" />
-                  </div>
-                  <h3 className="mt-4 font-semibold text-slate-900">
-                    {items.length === 0 ? 'Start building your pipeline' : 'No matching items'}
-                  </h3>
-                  <p className="mx-auto mt-1 max-w-sm text-sm text-slate-500">
-                    {items.length === 0
-                      ? 'Add your first job or exam to keep important dates and next steps in one place.'
-                      : 'Try a different search or status filter to find what you are looking for.'}
-                  </p>
-                  {items.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowCreate(true)}
-                      className="mt-5 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700"
-                    >
-                      <Plus className="h-4 w-4" /> Add your first item
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            loading ? (
-              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-                Loading your calendar…
-              </div>
-            ) : (
-              <CalendarView items={filteredItems} onSelect={setDetail} />
-            )
-          )}
-
-          </div>
-
-        <aside className="lg:sticky lg:top-24 lg:self-start">
-          {detail ? (
-            <ItemDetail
-              item={detail}
-              attachments={attachments.forItem(detail.id)}
-              aiSettings={aiSettings}
-              onUpload={attachments.upload}
-              onRemoveAttachment={attachments.remove}
-              onDelete={async (id) => {
-                await deleteItem(id)
-                setDetail(null)
-              }}
-            />
-          ) : (
-            <div className="rounded-2xl border border-dashed border-slate-300 bg-white/80 px-6 py-10 text-center shadow-sm">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-500">
-                <Calendar className="h-5 w-5" />
-              </div>
-              <h3 className="mt-4 font-semibold text-slate-900">Your next step, at a glance</h3>
-              <p className="mx-auto mt-2 max-w-xs text-sm leading-6 text-slate-500">
-                Select an item from your pipeline to see its notes, attachments, and preparation tools.
-              </p>
-            </div>
-          )}
-        </aside>
-        </section>
       </div>
 
-      <AiSettingsModal open={showAi} value={aiSettings} onClose={() => setShowAi(false)} onChange={persistAiSettings} />
-    </main>
-  )
-}
+      <div className="flex gap-2 mb-5">
+        <button onClick={() => setView("dashboard")} className="flex items-center gap-1"
+          style={{ padding: "7px 14px", borderRadius: 4, border: `1px solid ${view !== "calendar" ? COLORS.cyan : COLORS.line}`, color: view !== "calendar" ? COLORS.cyan : COLORS.sub, fontSize: 13, background: view !== "calendar" ? "rgba(94,234,212,0.08)" : "transparent" }}>
+          <Grid size={14} /> Board
+        </button>
+        <button onClick={() => setView("calendar")} className="flex items-center gap-1"
+          style={{ padding: "7px 14px", borderRadius: 4, border: `1px solid ${view === "calendar" ? COLORS.cyan : COLORS.line}`, color: view === "calendar" ? COLORS.cyan : COLORS.sub, fontSize: 13, background: view === "calendar" ? "rgba(94,234,212,0.08)" : "transparent" }}>
+          <Calendar size={14} /> Calendar
+        </button>
+      </div>
 
-export default App
+      {view === "dashboard" && (
+        <>
+          <div className="flex flex-wrap gap-2 items-center mb-5">
+            <div style={{ position: "relative", flex: "1 1 220px" }}>
+              <Search size={14} style={{ position: "absolute", left: 10, top: 10, color: COLORS.sub }} />
+              <input style={{ ...inputStyle, paddingLeft: 32 }} placeholder="Search title, org, tag..." value={query} onChange={(e) => setQuery(e.target.value)} />
+            </div>
+            <select style={{ ...inputStyle, width: 110 }} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+              <option value="all">All types</option><option value="job">Job</option><option value="exam">Exam</option>
+            </select>
+            <select style={{ ...inputStyle, width: 140 }} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="all">All statuses</option>{allStatuses.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+            <select style={{ ...inputStyle, width: 130 }} value={sortBy} onChange={(e) => setSortBy(e.target.value)}>
+              <option value="date">Sort: Date</option><option value="priority">Sort: Priority</option><option value="title">Sort: Title</option>
+            </select>
+            <button onClick={() => setShowArchived((v) => !v)}
+              style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px", borderRadius: 4, border: `1px solid ${showArchived ? COLORS.purple : COLORS.line}`, color: showArchived ? COLORS.purple : COLORS.sub, fontSize: 13 }}>
+              <Archive size={14} /> {showArchived ? "Hide archived" : "Show archived"}
+            </button>
+            <button onClick={() => { setEditingId(null); setShowForm(true); }}
+              style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 14px", borderRadius: 4, border: "none", background: COLORS.cyan, color: "#082027", fontWeight: 600, fontSize: 13 }}>
+              <Plus size={15} /> Add item
+            </button>
+          </div>
+
+          {filtered.length === 0 ? (
+            <div style={{ textAlign: "center", padding: "60px 20px", color: COLORS.sub, border: `1px dashed ${COLORS.line}`, borderRadius: 6 }}>
+              Nothing matches these filters. Add a job or exam, or clear a filter.
+            </div>
+          ) : (
+            <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" }}>
+              {filtered.map((item) => <ItemCard key={item.id} item={item} now={now} onOpen={(id) => { setActiveId(id); setView("detail"); }} />)}
+            </div>
+          )}
+        </>
+      )}
+
+      {view === "calendar" && <CalendarView items={items} onOpen={(id) => { setActiveId(id); setView("detail"); }} />}
+
+      {view === "detail" && activeItem && (
+        <ItemDetail
+          item={activeItem}
+          now={now}
+          userId={userId}
+          aiSettings={aiSettings}
+          onBack={() => setView("dashboard")}
+          onUpdate={update}
+          onDelete={(id) => { remove(id); setView("dashboard"); }}
+          onEdit={(id) => { setEditingId(id); setShowForm(true); }}
+          onNeedSettings={() => setShowAiModal(true)}
+        />
+      )}
+
+      {showForm && (
+        <Modal title={editingItem ? "Edit item" : "Add job or exam"} onClose={() => setShowForm(false)}>
+          <ItemForm
+            initial={editingItem}
+            onSave={(data) => { if (editingItem) update(editingItem.id, data); else create(data as Partial<Item>); setShowForm(false); }}
+            onCancel={() => setShowForm(false)}
+          />
+        </Modal>
+      )}
+
+      {showAiModal && <AiSettingsModal initial={aiSettings} onSave={saveAiSettings} onClose={() => setShowAiModal(false)} />}
+    </div>
+  );
+}
